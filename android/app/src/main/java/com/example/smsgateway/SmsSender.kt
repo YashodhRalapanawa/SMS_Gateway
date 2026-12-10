@@ -13,6 +13,9 @@ import android.telephony.SmsManager
 import androidx.core.content.ContextCompat
 import java.util.concurrent.atomic.AtomicInteger
 
+/** Structured outcome of a send, used for gateway jobs. */
+enum class SmsEventStatus { SENT, DELIVERED, FAILED }
+
 /**
  * Sends SMS messages and reports progress through [send]'s onResult callback:
  * "Sent" once every part has been accepted by the network, then "Delivered" if
@@ -23,7 +26,31 @@ class SmsSender(context: Context) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
 
+    /** Manual screen: every update as display text. */
     fun send(phoneNumber: String, message: String, onResult: (String) -> Unit) {
+        sendInternal(phoneNumber, message, deliveryFailedText = "Sent, but delivery failed") { _, text ->
+            onResult(text)
+        }
+    }
+
+    /**
+     * Gateway jobs: SENT or FAILED once, then possibly DELIVERED (or FAILED if
+     * the delivery report says so). DELIVERED may never arrive.
+     */
+    fun sendForJob(
+        phoneNumber: String,
+        message: String,
+        onEvent: (status: SmsEventStatus, text: String) -> Unit,
+    ) {
+        sendInternal(phoneNumber, message, deliveryFailedText = "Delivery failed", onEvent)
+    }
+
+    private fun sendInternal(
+        phoneNumber: String,
+        message: String,
+        deliveryFailedText: String,
+        onEvent: (SmsEventStatus, String) -> Unit,
+    ) {
         var session: SendSession? = null
         try {
             val smsManager = getSmsManager()
@@ -31,11 +58,11 @@ class SmsSender(context: Context) {
             // Unicode such as emoji), so it decides whether multipart is needed.
             val parts = smsManager.divideMessage(message)
             if (parts.isEmpty()) {
-                onResult("Error: message is empty")
+                onEvent(SmsEventStatus.FAILED, "Error: message is empty")
                 return
             }
 
-            session = SendSession(parts.size, onResult).also { it.start() }
+            session = SendSession(parts.size, deliveryFailedText, onEvent).also { it.start() }
 
             if (parts.size > 1) {
                 smsManager.sendMultipartTextMessage(
@@ -49,7 +76,7 @@ class SmsSender(context: Context) {
             }
         } catch (e: Exception) {
             session?.cancel()
-            onResult("Error: ${e.message ?: e.javaClass.simpleName}")
+            onEvent(SmsEventStatus.FAILED, "Error: ${e.message ?: e.javaClass.simpleName}")
         }
     }
 
@@ -64,7 +91,8 @@ class SmsSender(context: Context) {
     /** Tracks the sent/delivered results of one message (all of its parts). */
     private inner class SendSession(
         private val partCount: Int,
-        private val onResult: (String) -> Unit,
+        private val deliveryFailedText: String,
+        private val onEvent: (SmsEventStatus, String) -> Unit,
     ) {
         private val messageId = "${System.currentTimeMillis()}_${messageCounter.incrementAndGet()}"
         private val sentAction = "$ACTION_SENT.$messageId"
@@ -90,7 +118,7 @@ class SmsSender(context: Context) {
 
         /** Delivery reports may never arrive; stop listening after a while. */
         private val timeout = Runnable {
-            if (!sentDone) onResult("Error: no response from the SMS service")
+            if (!sentDone) onEvent(SmsEventStatus.FAILED, "Error: no response from the SMS service")
             cancel()
         }
 
@@ -120,9 +148,9 @@ class SmsSender(context: Context) {
             if (error != null) {
                 // A failed send will never be delivered.
                 cancel()
-                onResult(error)
+                onEvent(SmsEventStatus.FAILED, error)
             } else {
-                onResult(if (partCount > 1) "Sent ($partCount parts)" else "Sent")
+                onEvent(SmsEventStatus.SENT, if (partCount > 1) "Sent ($partCount parts)" else "Sent")
             }
         }
 
@@ -132,7 +160,11 @@ class SmsSender(context: Context) {
             if (deliveredCount < partCount) return
 
             cancel()
-            onResult(if (deliveryFailed) "Sent, but delivery failed" else "Delivered")
+            if (deliveryFailed) {
+                onEvent(SmsEventStatus.FAILED, deliveryFailedText)
+            } else {
+                onEvent(SmsEventStatus.DELIVERED, "Delivered")
+            }
         }
 
         private fun createIntents(action: String): ArrayList<PendingIntent> =
