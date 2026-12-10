@@ -20,6 +20,11 @@ class SettingsStore(context: Context) {
         get() = prefs.getString(KEY_DEVICE_KEY, "") ?: ""
         set(value) = prefs.edit { putString(KEY_DEVICE_KEY, value) }
 
+    /** True while the user wants polling on; used to resume after a restart. */
+    var pollingEnabled: Boolean
+        get() = prefs.getBoolean(KEY_POLLING_ENABLED, false)
+        set(value) = prefs.edit { putBoolean(KEY_POLLING_ENABLED, value) }
+
     var deviceId: String
         get() = prefs.getString(KEY_DEVICE_ID, DEFAULT_DEVICE_ID) ?: DEFAULT_DEVICE_ID
         set(value) = prefs.edit { putString(KEY_DEVICE_ID, value) }
@@ -29,6 +34,7 @@ class SettingsStore(context: Context) {
         const val KEY_SERVER_URL = "server_url"
         const val KEY_DEVICE_KEY = "device_key"
         const val KEY_DEVICE_ID = "device_id"
+        const val KEY_POLLING_ENABLED = "polling_enabled"
         const val DEFAULT_DEVICE_ID = "phone-1"
     }
 }

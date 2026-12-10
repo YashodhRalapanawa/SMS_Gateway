@@ -67,6 +67,9 @@ class PollingClient(
     private val reporter: ResultReporter,
     private val onState: (PollingState) -> Unit,
     private val onJobStatus: (SmsJob, JobStatus) -> Unit,
+    /** Called around sending one job (e.g. to hold a wake lock). */
+    private val onSendingStarted: () -> Unit = {},
+    private val onSendingFinished: () -> Unit = {},
 ) {
     private val appContext = context.applicationContext
     private val mainHandler = Handler(Looper.getMainLooper())
@@ -139,6 +142,15 @@ class PollingClient(
             return
         }
 
+        onSendingStarted()
+        try {
+            sendAndAwaitFirstOutcome(job)
+        } finally {
+            onSendingFinished()
+        }
+    }
+
+    private suspend fun sendAndAwaitFirstOutcome(job: SmsJob) {
         val firstOutcomeReached = CompletableDeferred<Unit>()
         var firstOutcome: SmsEventStatus? = null
 

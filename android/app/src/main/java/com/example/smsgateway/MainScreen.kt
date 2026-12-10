@@ -1,7 +1,13 @@
 package com.example.smsgateway
 
 import android.Manifest
+import android.annotation.SuppressLint
+import android.content.ActivityNotFoundException
+import android.content.Intent
 import android.content.pm.PackageManager
+import android.net.Uri
+import android.os.Build
+import android.provider.Settings
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.ui.platform.LocalContext
@@ -44,6 +50,20 @@ fun MainScreen(viewModel: MainViewModel, modifier: Modifier = Modifier) {
         if (granted) viewModel.sendSms() else viewModel.onPermissionDenied()
     }
 
+    // Android 13+: ask for notifications before starting the service. Polling
+    // starts either way; without the permission the notification is just hidden.
+    val notificationPermissionLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.RequestPermission()
+    ) { _ ->
+        viewModel.startPollingService()
+    }
+
+    val batteryOptimizationLauncher = rememberLauncherForActivityResult(
+        ActivityResultContracts.StartActivityForResult()
+    ) { _ ->
+        viewModel.refreshBatteryOptimizationState()
+    }
+
     MainScreenContent(
         state = state,
         onPhoneNumberChange = viewModel::onPhoneNumberChange,
@@ -62,8 +82,36 @@ fun MainScreen(viewModel: MainViewModel, modifier: Modifier = Modifier) {
         },
         onServerUrlChange = viewModel::onServerUrlChange,
         onDeviceKeyChange = viewModel::onDeviceKeyChange,
-        onStartPolling = viewModel::startPolling,
+        onStartPolling = {
+            if (viewModel.prepareToStartPolling()) {
+                val needsNotificationPermission =
+                    Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU &&
+                        ContextCompat.checkSelfPermission(
+                            context, Manifest.permission.POST_NOTIFICATIONS
+                        ) != PackageManager.PERMISSION_GRANTED
+                if (needsNotificationPermission) {
+                    notificationPermissionLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                } else {
+                    viewModel.startPollingService()
+                }
+            }
+        },
         onStopPolling = viewModel::stopPolling,
+        onAllowBackgroundClick = {
+            @SuppressLint("BatteryLife") // intentional: the gateway must run in the background
+            val request = Intent(
+                Settings.ACTION_REQUEST_IGNORE_BATTERY_OPTIMIZATIONS,
+                Uri.parse("package:${context.packageName}"),
+            )
+            try {
+                batteryOptimizationLauncher.launch(request)
+            } catch (e: ActivityNotFoundException) {
+                // Some devices lack the direct dialog: open the general list instead.
+                batteryOptimizationLauncher.launch(
+                    Intent(Settings.ACTION_IGNORE_BATTERY_OPTIMIZATION_SETTINGS)
+                )
+            }
+        },
         modifier = modifier,
     )
 }
@@ -78,6 +126,7 @@ fun MainScreenContent(
     onDeviceKeyChange: (String) -> Unit,
     onStartPolling: () -> Unit,
     onStopPolling: () -> Unit,
+    onAllowBackgroundClick: () -> Unit,
     modifier: Modifier = Modifier,
 ) {
     Column(
@@ -175,6 +224,17 @@ fun MainScreenContent(
             }
         }
 
+        OutlinedButton(
+            onClick = onAllowBackgroundClick,
+            enabled = !state.ignoringBatteryOptimizations,
+            modifier = Modifier.fillMaxWidth(),
+        ) {
+            Text(
+                if (state.ignoringBatteryOptimizations) "Background allowed (battery)"
+                else "Allow background (battery)"
+            )
+        }
+
         Text(
             text = "Polling: ${state.pollingStatusText}",
             style = MaterialTheme.typography.bodyLarge,
@@ -206,6 +266,7 @@ private fun MainScreenPreview() {
             onDeviceKeyChange = {},
             onStartPolling = {},
             onStopPolling = {},
+            onAllowBackgroundClick = {},
         )
     }
 }

@@ -1,6 +1,8 @@
 package com.example.smsgateway
 
 import android.app.Application
+import android.content.Context
+import android.os.PowerManager
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import kotlinx.coroutines.launch
@@ -17,30 +19,15 @@ data class MainUiState(
     // Gateway polling
     val serverUrl: String = "",
     val deviceKey: String = "",
-    val pollingState: PollingState = PollingState.Idle,
     val pollingError: String? = null,
-    val lastJob: SmsJob? = null,
-    val lastJobStatus: JobStatus? = null,
+    /** State published by [PollingService]. */
+    val gateway: GatewayState = GatewayState(),
+    val ignoringBatteryOptimizations: Boolean = false,
 ) {
-    val isPolling: Boolean get() = pollingState.isActive
-
-    val pollingStatusText: String
-        get() = pollingError ?: when (val s = pollingState) {
-            PollingState.Idle -> "Idle"
-            PollingState.Waiting -> "Waiting for job"
-            is PollingState.JobReceived -> "Job received"
-            is PollingState.Error -> "Error: ${s.message}, retrying in ${s.retryInSeconds}s"
-            PollingState.InvalidKey -> "Invalid device key"
-        }
-
-    val lastJobStatusText: String?
-        get() = when (val s = lastJobStatus) {
-            null -> null
-            JobStatus.Sending -> "Sending"
-            JobStatus.Sent -> "Sent"
-            JobStatus.Delivered -> "Delivered"
-            is JobStatus.Failed -> "Failed: ${s.text}"
-        }
+    val isPolling: Boolean get() = gateway.pollingState.isActive
+    val pollingStatusText: String get() = pollingError ?: gateway.pollingStatusText
+    val lastJob: SmsJob? get() = gateway.lastJob
+    val lastJobStatusText: String? get() = gateway.lastJobStatusText
 }
 
 class MainViewModel(application: Application) : AndroidViewModel(application) {
@@ -49,26 +36,26 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
     private val settings = SettingsStore(application)
 
     private val _uiState = MutableStateFlow(
-        MainUiState(serverUrl = settings.serverUrl, deviceKey = settings.deviceKey)
+        MainUiState(
+            serverUrl = settings.serverUrl,
+            deviceKey = settings.deviceKey,
+            ignoringBatteryOptimizations = isIgnoringBatteryOptimizations(),
+        )
     )
     val uiState: StateFlow<MainUiState> = _uiState.asStateFlow()
 
-    private val resultReporter = ResultReporter(viewModelScope, ResultQueue(application), settings)
-
-    private val pollingClient = PollingClient(
-        context = application,
-        scope = viewModelScope,
-        smsSender = smsSender,
-        reporter = resultReporter,
-        onState = { state -> _uiState.update { it.copy(pollingState = state) } },
-        onJobStatus = { job, status ->
-            _uiState.update { it.copy(lastJob = job, lastJobStatus = status) }
-        },
-    )
-
     init {
-        // Retry results that could not be reported before the app last closed.
-        viewModelScope.launch { resultReporter.flush() }
+        viewModelScope.launch {
+            GatewayStateHolder.state.collect { gateway ->
+                _uiState.update { it.copy(gateway = gateway) }
+            }
+        }
+        // Polling was on when the app/service last stopped (e.g. the process was
+        // killed and not restarted): bring the service back. It also retries any
+        // queued results as it starts polling.
+        if (settings.pollingEnabled && !GatewayStateHolder.state.value.pollingState.isActive) {
+            PollingService.start(application)
+        }
     }
 
     // --- Manual send -----------------------------------------------------
@@ -125,7 +112,11 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
         _uiState.update { it.copy(deviceKey = value) }
     }
 
-    fun startPolling() {
+    /**
+     * Validates and saves the settings. Returns true if polling can start; the
+     * screen then asks for the notification permission and calls [startPollingService].
+     */
+    fun prepareToStartPolling(): Boolean {
         val serverUrl = _uiState.value.serverUrl.trim().trimEnd('/')
         val deviceKey = _uiState.value.deviceKey.trim()
 
@@ -137,16 +128,33 @@ class MainViewModel(application: Application) : AndroidViewModel(application) {
             else -> null
         }
         _uiState.update { it.copy(pollingError = error) }
-        if (error != null) return
+        if (error != null) return false
 
         settings.serverUrl = serverUrl
         settings.deviceKey = deviceKey
         _uiState.update { it.copy(serverUrl = serverUrl, deviceKey = deviceKey) }
+        return true
+    }
 
-        pollingClient.start(PollingConfig(serverUrl, deviceKey, settings.deviceId))
+    fun startPollingService() {
+        settings.pollingEnabled = true
+        PollingService.start(getApplication())
     }
 
     fun stopPolling() {
-        pollingClient.stop()
+        settings.pollingEnabled = false
+        PollingService.stop(getApplication())
+    }
+
+    // --- Battery optimization ----------------------------------------------
+
+    fun refreshBatteryOptimizationState() {
+        _uiState.update { it.copy(ignoringBatteryOptimizations = isIgnoringBatteryOptimizations()) }
+    }
+
+    private fun isIgnoringBatteryOptimizations(): Boolean {
+        val app = getApplication<Application>()
+        val powerManager = app.getSystemService(Context.POWER_SERVICE) as PowerManager
+        return powerManager.isIgnoringBatteryOptimizations(app.packageName)
     }
 }
