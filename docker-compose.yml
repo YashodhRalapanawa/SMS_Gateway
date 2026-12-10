@@ -1,0 +1,22 @@
+services:
+  db:
+    image: postgres:16
+    container_name: sms_gateway_db
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: sms_user
+      POSTGRES_PASSWORD: sms_pass
+      POSTGRES_DB: sms_gateway
+    ports:
+      # Host port 5433 because 5432 is used by another local Postgres.
+      - "5433:5432"
+    volumes:
+      - sms_gateway_db_data:/var/lib/postgresql/data
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U sms_user -d sms_gateway"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+volumes:
+  sms_gateway_db_data:
