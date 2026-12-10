@@ -1,0 +1,9 @@
+# Android
+android/.idea/
+android/local.properties
+android/build/
+android/app/build/
+.gradle/
+
+# macOS
+.DS_Store
