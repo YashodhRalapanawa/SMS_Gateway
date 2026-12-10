@@ -1,6 +1,8 @@
 import "dotenv/config";
 import cors from "cors";
 import express, { type NextFunction, type Request, type Response } from "express";
+import path from "node:path";
+import { requireWebApiKey } from "./auth";
 import { deviceRouter } from "./routes/device";
 import { smsJobsRouter } from "./routes/smsJobs";
 import { startStuckJobSweeper } from "./stuckJobs";
@@ -16,7 +18,12 @@ app.get("/health", (_req, res) => {
   res.json({ ok: true });
 });
 
-app.use("/api/sms-jobs", smsJobsRouter);
+// Test page (plain HTML); the page itself asks for the access key.
+app.get("/test", (_req, res) => {
+  res.sendFile(path.resolve(__dirname, "..", "public", "test.html"));
+});
+
+app.use("/api/sms-jobs", requireWebApiKey, smsJobsRouter);
 app.use("/api/device", deviceRouter);
 
 // Unknown routes -> JSON 404

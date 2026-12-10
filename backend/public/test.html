@@ -1,0 +1,193 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>SMS Gateway – Test</title>
+  <style>
+    :root { color-scheme: light dark; --muted: #888; --border: #8884; }
+    body { font-family: system-ui, sans-serif; max-width: 860px; margin: 2rem auto; padding: 0 1rem; line-height: 1.4; }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 1rem; }
+    h1 { font-size: 1.4rem; margin: 0; }
+    .badge { padding: .25rem .7rem; border-radius: 999px; font-size: .85rem; font-weight: 600; background: #8883; }
+    .badge.online { background: #1a7f37; color: #fff; }
+    .badge.offline { background: #b42318; color: #fff; }
+    form { display: grid; gap: .75rem; margin: 1.5rem 0; }
+    label { display: grid; gap: .25rem; font-weight: 600; font-size: .9rem; }
+    input, textarea { font: inherit; padding: .5rem; border: 1px solid var(--border); border-radius: 6px; }
+    textarea { min-height: 5rem; resize: vertical; }
+    .row { display: flex; align-items: center; gap: 1rem; }
+    button { font: inherit; padding: .5rem 1.2rem; border-radius: 6px; border: 1px solid var(--border); cursor: pointer; }
+    button.primary { background: #0b57d0; color: #fff; border-color: #0b57d0; }
+    button:disabled { opacity: .6; cursor: default; }
+    #formMessage.error, #tableMessage.error { color: #b42318; }
+    #formMessage.ok { color: #1a7f37; }
+    .muted { color: var(--muted); font-size: .85rem; }
+    table { width: 100%; border-collapse: collapse; font-size: .9rem; }
+    th, td { text-align: left; padding: .45rem .5rem; border-bottom: 1px solid var(--border); vertical-align: top; }
+    td.message { white-space: pre-wrap; word-break: break-word; max-width: 18rem; }
+    .status { font-weight: 600; }
+    .status-pending, .status-claimed { color: #9a6700; }
+    .status-sent, .status-delivered { color: #1a7f37; }
+    .status-failed, .status-unknown { color: #b42318; }
+  </style>
+</head>
+<body>
+  <header>
+    <h1>SMS Gateway – Test</h1>
+    <span id="deviceBadge" class="badge">Device: checking…</span>
+  </header>
+
+  <form id="sendForm">
+    <label>Phone
+      <input id="phone" type="tel" autocomplete="off" placeholder="+94771234567" required>
+    </label>
+    <label>Message
+      <textarea id="message" maxlength="1000" required></textarea>
+    </label>
+    <div class="row">
+      <button id="sendButton" class="primary" type="submit">Send</button>
+      <span id="formMessage" role="status"></span>
+    </div>
+  </form>
+
+  <div class="row" style="justify-content: space-between;">
+    <h2 style="font-size: 1.1rem;">Latest jobs</h2>
+    <button id="changeKey" type="button">Change access key</button>
+  </div>
+  <p id="tableMessage" class="muted">Loading…</p>
+  <table>
+    <thead><tr><th>Phone</th><th>Message</th><th>Status</th><th>Result</th></tr></thead>
+    <tbody id="jobs"></tbody>
+  </table>
+
+  <script>
+    "use strict";
+    const KEY_STORAGE = "smsGatewayApiKey";
+    const REFRESH_MS = 3000;
+
+    // --- Access key (asked once per browser tab session) ------------------
+    function getKey() {
+      let key = sessionStorage.getItem(KEY_STORAGE);
+      if (!key) {
+        key = (window.prompt("Enter the access key (WEB_API_KEY):") || "").trim();
+        if (key) sessionStorage.setItem(KEY_STORAGE, key);
+      }
+      return key;
+    }
+
+    function forgetKey() {
+      sessionStorage.removeItem(KEY_STORAGE);
+    }
+
+    /** fetch with the access key; on 401 forgets the key so the next call asks again. */
+    async function api(path, options = {}) {
+      const key = getKey();
+      if (!key) throw new Error("No access key entered");
+      const res = await fetch(path, {
+        ...options,
+        headers: { "Content-Type": "application/json", "x-api-key": key, ...(options.headers || {}) },
+      });
+      const body = res.status === 204 ? null : await res.json().catch(() => null);
+      if (res.status === 401) {
+        forgetKey();
+        throw new Error("Wrong access key – press \"Change access key\" to enter it again");
+      }
+      if (!res.ok) throw new Error((body && body.error) || `HTTP ${res.status}`);
+      return body;
+    }
+
+    // --- Send form ----------------------------------------------------------
+    const form = document.getElementById("sendForm");
+    const sendButton = document.getElementById("sendButton");
+    const formMessage = document.getElementById("formMessage");
+
+    function showFormMessage(text, kind) {
+      formMessage.textContent = text;
+      formMessage.className = kind || "";
+    }
+
+    form.addEventListener("submit", async (event) => {
+      event.preventDefault();
+      sendButton.disabled = true;
+      showFormMessage("Sending…");
+      try {
+        await api("/api/sms-jobs", {
+          method: "POST",
+          body: JSON.stringify({
+            phone: document.getElementById("phone").value,
+            message: document.getElementById("message").value,
+          }),
+        });
+        document.getElementById("message").value = "";
+        showFormMessage("Queued ✓", "ok");
+        refreshJobs();
+      } catch (err) {
+        showFormMessage(err.message, "error");
+      } finally {
+        sendButton.disabled = false;
+      }
+    });
+
+    document.getElementById("changeKey").addEventListener("click", () => {
+      forgetKey();
+      refreshJobs();
+    });
+
+    // --- Device badge (public endpoint, no key) -----------------------------
+    const badge = document.getElementById("deviceBadge");
+
+    async function refreshDevice() {
+      try {
+        const res = await fetch("/api/device/status");
+        const data = await res.json();
+        badge.textContent = data.online ? "Device online" : "Device offline";
+        badge.className = "badge " + (data.online ? "online" : "offline");
+        badge.title = data.last_seen ? "Last seen " + new Date(data.last_seen).toLocaleString() : "Never seen";
+      } catch {
+        badge.textContent = "Device: unknown";
+        badge.className = "badge";
+      }
+    }
+
+    // --- Jobs table (built with textContent: no HTML injection) -------------
+    const tbody = document.getElementById("jobs");
+    const tableMessage = document.getElementById("tableMessage");
+
+    function cell(text, className) {
+      const td = document.createElement("td");
+      td.textContent = text == null ? "" : String(text);
+      if (className) td.className = className;
+      return td;
+    }
+
+    async function refreshJobs() {
+      try {
+        const jobs = (await api("/api/sms-jobs")).slice(0, 10);
+        const rows = jobs.map((job) => {
+          const tr = document.createElement("tr");
+          tr.title = "Created " + new Date(job.created_at).toLocaleString() + " · id " + job.id;
+          tr.append(
+            cell(job.phone),
+            cell(job.message, "message"),
+            cell(job.status, "status status-" + job.status),
+            cell(job.result_text),
+          );
+          return tr;
+        });
+        tbody.replaceChildren(...rows);
+        tableMessage.textContent = jobs.length ? "Updated " + new Date().toLocaleTimeString() : "No jobs yet.";
+        tableMessage.className = "muted";
+      } catch (err) {
+        tableMessage.textContent = err.message;
+        tableMessage.className = "error";
+      }
+    }
+
+    // --- Start ----------------------------------------------------------------
+    refreshDevice();
+    refreshJobs();
+    setInterval(() => { refreshDevice(); if (sessionStorage.getItem(KEY_STORAGE)) refreshJobs(); }, REFRESH_MS);
+  </script>
+</body>
+</html>

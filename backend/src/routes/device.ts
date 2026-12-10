@@ -1,14 +1,11 @@
-import { timingSafeEqual } from "node:crypto";
 import { Router, type NextFunction, type Request, type Response } from "express";
+import { keysMatch, requireEnv } from "../auth";
 import { pool } from "../db";
 import { addWaiter, removeWaiter, type JobWaiter } from "../jobWaiters";
 
 export const deviceRouter = Router();
 
-const DEVICE_API_KEY = process.env.DEVICE_API_KEY;
-if (!DEVICE_API_KEY) {
-  throw new Error("DEVICE_API_KEY is not set (see .env.example)");
-}
+const DEVICE_API_KEY = requireEnv("DEVICE_API_KEY");
 
 const LONG_POLL_TIMEOUT_MS = 25_000;
 const RECHECK_INTERVAL_MS = 3_000;
@@ -46,15 +43,9 @@ deviceRouter.get("/status", async (_req, res) => {
 
 // --- Everything below requires the device key --------------------------------
 
-function keysMatch(provided: string, expected: string): boolean {
-  const a = Buffer.from(provided);
-  const b = Buffer.from(expected);
-  return a.length === b.length && timingSafeEqual(a, b);
-}
-
 async function requireDevice(req: Request, res: Response, next: NextFunction) {
   const key = req.get("x-device-key");
-  if (!key || !keysMatch(key, DEVICE_API_KEY!)) {
+  if (!key || !keysMatch(key, DEVICE_API_KEY)) {
     res.status(401).json({ error: "Invalid or missing device key" });
     return;
   }

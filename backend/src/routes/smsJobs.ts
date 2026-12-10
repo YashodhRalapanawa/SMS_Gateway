@@ -1,6 +1,7 @@
 import { Router } from "express";
 import { pool } from "../db";
 import { wakeOneWaiter } from "../jobWaiters";
+import { rateLimit } from "../rateLimit";
 
 export const smsJobsRouter = Router();
 
@@ -14,7 +15,8 @@ const JOB_COLUMNS =
   "id, phone, message, status, result_text, created_at, claimed_at, updated_at";
 
 // POST /api/sms-jobs  { phone, message }
-smsJobsRouter.post("/", async (req, res) => {
+// POST is limited to 10 per minute per client.
+smsJobsRouter.post("/", rateLimit({ max: 10, windowMs: 60_000 }), async (req, res) => {
   const { phone, message } = (req.body ?? {}) as Record<string, unknown>;
 
   if (typeof phone !== "string" || phone.trim() === "") {
